@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#111111"><title>Newspaper Reader</title>
+<link rel="manifest" href="manifest.webmanifest">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0}html,body{height:100%;overflow:hidden;background:#111;color:#eee;font:16px system-ui,sans-serif;overscroll-behavior:none}
+#home{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:28px;text-align:center}
+#home p{color:#aaa;max-width:320px;line-height:1.5}
+.btn{background:#ffd54a;color:#111;border:0;border-radius:28px;padding:16px 30px;font-size:18px;font-weight:600}
+#stage{position:fixed;inset:0;touch-action:none;overflow:hidden;display:none}
+#w{position:absolute;left:0;top:0;transform-origin:0 0}
+.pg{position:absolute;left:0;background:#ddd}
+.pg canvas,.ov{position:absolute;pointer-events:none}.f{left:0;top:0;width:100%;height:100%}
+.ov{left:0;top:0;width:100%;height:100%}
+.hl{position:absolute;background:rgba(255,190,0,.5);mix-blend-mode:multiply;border-radius:1px}
+#bar{position:fixed;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);display:none;gap:2px;background:rgba(25,25,25,.93);border-radius:32px;padding:6px 8px;transition:opacity .6s;z-index:5}
+#bar.dim{opacity:.22}
+button{font-family:inherit}
+#bar button,#sheet button{background:none;border:0;color:#fff;font-size:21px;min-width:46px;height:46px;border-radius:23px}
+#bar #pp{background:#ffd54a;color:#111}#bar #ov.jump{background:#4fc3f7;color:#111}#bar #sp{font-size:15px}
+#sheet{position:fixed;left:0;right:0;bottom:0;background:#1d1d1d;padding:18px 20px 30px;border-radius:20px 20px 0 0;display:none;flex-direction:column;gap:14px;z-index:9}
+#sheet label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:#bbb}
+#sheet button{font-size:16px;background:#333;padding:0 16px}
+select,input[type=range]{width:100%;font-size:16px}
+#msg{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:#000c;padding:7px 15px;border-radius:14px;font-size:13px;display:none;z-index:6;white-space:nowrap}
+</style></head><body>
+<div id="home"><h1>Newspaper Reader</h1>
+<p>Open a newspaper PDF. Tap any story to zoom in and hear it read aloud, with the sentence highlighted. Pinch to zoom, drag to move.</p>
+<label class="btn">Open a PDF<input type="file" id="f" accept="application/pdf" hidden></label>
+<p style="font-size:13px">Your file stays on your phone. Nothing is uploaded.</p></div>
+<div id="stage"><div id="w"></div></div>
+<div id="msg"></div>
+<div id="bar"><button id="pv">⏮</button><button id="pp">▶</button><button id="nx">⏭</button><button id="sp">1.1×</button><button id="ov">⤢</button><button id="st">⚙</button></div>
+<div id="sheet">
+<label>Voice<select id="vs"></select></label>
+<label>Speed<input type="range" id="rt" min="0.6" max="2.4" step="0.1"></label>
+<label>Reading text size<input type="range" id="sz" min="12" max="32" step="1"></label>
+<button id="fs">Full screen</button><button id="op">Open another PDF</button><button id="cl">Close</button></div>
+<script>
+const $=s=>document.querySelector(s),dpr=devicePixelRatio||1,L=localStorage;
+if(!window.pdfjsLib)document.body.insertAdjacentHTML('afterbegin','<p style="padding:20px">Could not load the PDF engine. Check your internet connection and reload.</p>');
+else pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+let pdf,pgs=[],W,H,WH,cam={x:0,y:0,s:1},cfg={r:+L.r||1.1,z:+L.z||17,v:L.v||''},st={p:0,u:0,play:false,g:0,free:false},voices=[],wl,rt,bt,mov=0,mom=0,raf=0,tgt=null,hist=[],animT=0,keep=true;
+const msg=t=>{const m=$('#msg');m.textContent=t;m.style.display=t?'block':'none'};
+const awake=()=>{const b=$('#bar');b.classList.remove('dim');clearTimeout(bt);bt=setTimeout(()=>b.classList.add('dim'),4000)};
+async function wake(){try{wl=await navigator.wakeLock.request('screen')}catch(e){}}
+const rel=()=>{try{wl&&wl.release()}catch(e){}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&st.play)wake()});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+
+/* ---------- open + page setup ---------- */
+$('#f').onchange=async e=>{const f=e.target.files[0];if(!f)return;msg('Opening…');
+ try{pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;await build();msg('')}catch(x){msg('Could not open this PDF');setTimeout(()=>msg(''),2500)}};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const dist=P=>{const t=cam.y+P.top*cam.s,b=t+P.h*cam.s;return t>H?t-H:b<0?-b:0};
+async function build(){
+ speechSynthesis.cancel();st.play=false;st.g++;$('#w').innerHTML='';pgs=[];W=innerWidth;H=innerHeight;let top=0;keep=pdf.numPages<=60;
+ const pp=await Promise.all(Array.from({length:pdf.numPages},(_,i)=>pdf.getPage(i+1)));
+ pp.forEach((pg,i)=>{const h=W*(pg.view[3]-pg.view[1])/(pg.view[2]-pg.view[0]),el=document.createElement('div');el.className='pg';el.style.cssText=`top:${top}px;width:${W}px;height:${h}px`;
+  const ov=document.createElement('div');ov.className='ov';el.append(ov);$('#w').append(el);pgs.push({i,el,ov,top,h,tok:0});top+=h+8});
+ WH=top;$('#w').style.width=W+'px';$('#w').style.height=WH+'px';
+ $('#home').style.display='none';$('#stage').style.display='block';$('#bar').style.display='flex';
+ st.p=0;st.u=0;st.free=false;setCam(0,0,1,false);ui();awake();pump()}
+/* render queue: quick thumbnail of every page first, sharper copy for pages near the screen */
+async function job(P,k){const D=pdf,w=k=='t'?Math.min(W*dpr*.6,560):Math.min(W*Math.min(dpr,2)*1.5,1800),pg=await D.getPage(P.i+1),
+ vp=pg.getViewport({scale:w/(pg.view[2]-pg.view[0])}),c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);c.className='f';
+ await pg.render({canvasContext:c.getContext('2d'),viewport:vp,background:'#fff',annotationMode:0}).promise;
+ if(D!==pdf||(k=='c'&&dist(P)>H*2.5))return;
+ P[k]&&P[k].remove();P[k]=c;P.el.insertBefore(c,k=='t'?P.el.firstChild:(P.d?P.d.c:P.ov))}
+const need=(P,k)=>!P[k]&&!(P.f&&P.f[k]);
+function pick(){const ps=[...pgs].sort((a,b)=>dist(a)-dist(b));
+ for(const P of ps){if(dist(P)>0)break;if(need(P,'t'))return[P,'t']}
+ for(const P of ps){if(dist(P)>0)break;if(need(P,'c'))return[P,'c']}
+ for(const P of ps)if(need(P,'t'))return[P,'t'];
+ for(const P of ps){if(dist(P)>H)break;if(need(P,'c'))return[P,'c']}return null}
+function trim(){for(const P of pgs)if(dist(P)>H*2.5){if(P.c){P.c.remove();P.c=null}if(P.d){P.d.c.remove();P.d=null;P.tok++}if(!keep&&P.t){P.t.remove();P.t=null}}}
+let pb=0;async function pump(){if(pb)return;pb=1;try{for(;;){const j=pick();if(!j)break;
+ if(mov&&!(j[1]=='t'&&dist(j[0])==0)){await sleep(120);continue}
+ try{await job(j[0],j[1])}catch(e){(j[0].f||(j[0].f={}))[j[1]]=1}trim()}}finally{pb=0}}
+
+/* ---------- camera (smooth zoom + pan) ---------- */
+function setCam(x,y,s,a){s=Math.min(Math.max(s,1),10);x=Math.min(0,Math.max(x,W-W*s));y=Math.min(0,Math.max(y,H-WH*s));cam={x,y,s};
+ const w=$('#w');w.style.transition=a?'transform .7s cubic-bezier(.4,0,.2,1)':'none';if(a)animT=performance.now()+700;
+ w.style.transform=`translate3d(${x}px,${y}px,0) scale(${s})`;refine(a?800:250)}
+const sched=(x,y,s)=>{tgt={x,y,s};raf||(raf=requestAnimationFrame(()=>{raf=0;setCam(tgt.x,tgt.y,tgt.s,false)}))};
+const visP=()=>pgs.filter(P=>{const t=cam.y+P.top*cam.s;return t+P.h*cam.s>0&&t<H});
+function refine(d){clearTimeout(rt);rt=setTimeout(async()=>{if(mov)return refine(200);pump();for(const P of visP())try{await det(P)}catch(e){}},d)}
+async function det(P){const s=cam.s;if(s<1.6){if(P.d){P.d.c.remove();P.d=null}return}
+ let x0=Math.max(0,-cam.x/s),x1=Math.min(W,(W-cam.x)/s),y0=Math.max(0,-cam.y/s-P.top),y1=Math.min(P.h,(H-cam.y)/s-P.top);
+ const k0=Math.min(s*dpr,10),D=P.d;
+ if(D&&D.k>=k0*.8&&D.x<=x0&&D.x+D.w>=x1&&D.y<=y0&&D.y+D.h>=y1)return;
+ const mw=(x1-x0)*.6,mh=(y1-y0)*.8,x=Math.max(0,x0-mw),y=Math.max(0,y0-mh),w=Math.min(W,x1+mw)-x,h=Math.min(P.h,y1+mh)-y;
+ let k=k0;if(w*h*k*k>1.2e7)k=Math.sqrt(1.2e7/(w*h));
+ const tok=++P.tok,pg=await pdf.getPage(P.i+1),vp=pg.getViewport({scale:k*W/(pg.view[2]-pg.view[0]),offsetX:-x*k,offsetY:-y*k}),
+ c=document.createElement('canvas');c.width=Math.ceil(w*k);c.height=Math.ceil(h*k);
+ await pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;if(tok!==P.tok)return;
+ Object.assign(c.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});P.d&&P.d.c.remove();P.el.insertBefore(c,P.ov);P.d={c,x,y,w,h,k}}
+
+/* ---------- touch: drag, pinch, tap ---------- */
+const S=$('#stage'),ptr=new Map();let g=null;
+S.onpointerdown=e=>{S.setPointerCapture(e.pointerId);const stop=!!mom;cancelAnimationFrame(mom);mom=0;mov=1;const w=$('#w');
+ if(performance.now()<animT){const m=new DOMMatrix(getComputedStyle(w).transform);cam={x:m.e,y:m.f,s:m.a};animT=0;w.style.transition='none';w.style.transform=`translate3d(${cam.x}px,${cam.y}px,0) scale(${cam.s})`}
+ ptr.set(e.pointerId,{x:e.clientX,y:e.clientY});hist=[];g={t:performance.now(),x:e.clientX,y:e.clientY,mv:0,c:{...cam},d:0,stop};
+ if(ptr.size==2){const[a,b]=[...ptr.values()];g.d=Math.hypot(a.x-b.x,a.y-b.y);g.mx=(a.x+b.x)/2;g.my=(a.y+b.y)/2;g.mv=99}
+ w.style.transition='none';awake()};
+S.onpointermove=e=>{const p=ptr.get(e.pointerId);if(!p)return;p.x=e.clientX;p.y=e.clientY;
+ if(ptr.size==1){if(g.mv<=6){g.mv=Math.max(g.mv,Math.hypot(p.x-g.x,p.y-g.y));if(g.mv>6){g.x=p.x;g.y=p.y;g.c={...cam}}return}
+  hist.push({t:performance.now(),x:p.x,y:p.y});if(hist.length>6)hist.shift();g.mv=99;sched(g.c.x+p.x-g.x,g.c.y+p.y-g.y,g.c.s)}
+ else if(ptr.size==2&&g.d){const[a,b]=[...ptr.values()],d=Math.hypot(a.x-b.x,a.y-b.y),mx=(a.x+b.x)/2,my=(a.y+b.y)/2,
+  s=Math.min(Math.max(g.c.s*d/g.d,1),10),wx=(g.mx-g.c.x)/g.c.s,wy=(g.my-g.c.y)/g.c.s;sched(mx-wx*s,my-wy*s,s)}};
+function fling(vx,vy){let last=performance.now();const step=t=>{const dt=Math.min(t-last,32);last=t;const f=Math.pow(.955,dt/16);vx*=f;vy*=f;const ox=cam.x,oy=cam.y;
+ setCam(cam.x+vx*dt,cam.y+vy*dt,cam.s,false);if(Math.hypot(vx,vy)<.03||(cam.x===ox&&cam.y===oy)){mom=0;mov=0;refine(120);return}mom=requestAnimationFrame(step)};mom=requestAnimationFrame(step)}
+S.onpointerup=S.onpointercancel=e=>{ptr.delete(e.pointerId);if(raf){cancelAnimationFrame(raf);raf=0;if(tgt)setCam(tgt.x,tgt.y,tgt.s,false)}
+ if(!ptr.size&&g){const o=g;g=null;
+  if(o.mv<=6&&!o.stop&&performance.now()-o.t<600&&e.type=='pointerup'){mov=0;tap(e.clientX,e.clientY)}
+  else{const h=hist,n=h.length;let fl=0;
+   if(n>1&&performance.now()-h[n-1].t<80){const a=h[Math.max(0,n-4)],b=h[n-1],dt=b.t-a.t;if(dt>8){const vx=(b.x-a.x)/dt,vy=(b.y-a.y)/dt;if(Math.hypot(vx,vy)>.15){fl=1;fling(vx,vy)}}}
+   if(!fl){mov=0;refine(150)}}}
+ else if(ptr.size==1){const p=[...ptr.values()][0];hist=[];g={t:0,x:p.x,y:p.y,mv:99,c:{...cam},d:0}}};
+
+/* ---------- layout analysis: columns, stories, reading order ---------- */
+async function parse(P){if(!P||P.u)return;const pg=await pdf.getPage(P.i+1),vp=pg.getViewport({scale:W/(pg.view[2]-pg.view[0])}),tc=await pg.getTextContent();let it=[];
+ for(const t of tc.items){if(!t.str||!t.str.trim())continue;const m=pdfjsLib.Util.transform(vp.transform,t.transform),h=Math.hypot(m[2],m[3]);
+  if(h<1||Math.abs(m[1])>h*.3)continue;it.push({s:t.str,x:m[4],y:m[5],h,w:t.width*vp.scale})}
+  const wl=it.map(t=>[t.h,t.s.length]).sort((a,b)=>a[0]-b[0]),tot=wl.reduce((a,b)=>a+b[1],0);let bh=4,ac=0;for(const[h,n]of wl){ac+=n;if(ac>=tot/2){bh=h;break}}
+  it.sort((a,b)=>a.y-b.y||a.x-b.x);const rows=[];
+ for(const t of it){const R=rows[rows.length-1];if(R&&Math.abs(t.y-R.y)<.3*Math.max(t.h,R.h))R.p.push(t);else rows.push({y:t.y,h:t.h,p:[t]})}
+ let lines=[];
+ for(const R of rows){R.p.sort((a,b)=>a.x-b.x);let c=null;
+  for(const t of R.p){const hh=Math.max(t.h,c?c.h:0),g=c?t.x-c.x1:0;
+   if(c&&g<Math.min(.45*hh,.6*bh)&&g>-.5*hh){const sp=g>.12*c.h&&!/\s$/.test(c.t)&&!/^\s/.test(t.s);c.t+=(sp?' ':'')+t.s;c.x1=Math.max(c.x1,t.x+t.w);c.h=Math.max(c.h,t.h);c.y0=Math.min(c.y0,t.y-t.h*.85);c.y1=Math.max(c.y1,t.y+t.h*.25)}
+   else{c={t:t.s,x0:t.x,x1:t.x+t.w,h:t.h,y:t.y,y0:t.y-t.h*.85,y1:t.y+t.h*.25};lines.push(c)}}}
+ const seen=new Set();lines=lines.filter(l=>{l.t=l.t.trim();const k=l.t+'|'+Math.round(l.x0)+'|'+Math.round(l.y);if(seen.has(k))return false;seen.add(k);
+  return /[A-Za-z0-9]/.test(l.t)&&!/^(.)\1{5,}$/.test(l.t)&&l.x1>l.x0&&l.x0<W+5&&l.x1>-5&&l.y>-5&&l.y<P.h+5});
+ const blocks=[],md=a=>a.map(l=>l.h).sort((p,q)=>p-q)[a.length>>1];
+ const sp=(A,a,b,t)=>{A=[...A].sort((p,q)=>p[a]-q[a]);const G=[[A[0]]];let m=A[0][b];for(let i=1;i<A.length;i++){if(A[i][a]-m>=t)G.push([]);G[G.length-1].push(A[i]);m=Math.max(m,A[i][b])}return G};
+ const leaf=A=>{A.sort((p,q)=>Math.abs(p.y-q.y)<.4*Math.min(p.h,q.h)?p.x0-q.x0:p.y-q.y);const R=[];
+  for(const l of A){const p=R[R.length-1];if(p&&Math.abs(l.y-p.y)<.4*Math.min(l.h,p.h)&&l.x0-p.x1<3*bh){p.t+=' '+l.t;p.x1=Math.max(p.x1,l.x1);p.y0=Math.min(p.y0,l.y0);p.y1=Math.max(p.y1,l.y1);p.h=Math.max(p.h,l.h)}else R.push({...l})}
+  let b=[R[0]];for(let i=1;i<R.length;i++){const p=R[i-1],q=R[i];if(Math.max(p.h,q.h)/Math.min(p.h,q.h)>1.4){blocks.push(b);b=[]}b.push(q)}blocks.push(b)};
+ const cut=A=>{if(!A.length)return;if(A.length<2){blocks.push(A);return}const h=md(A),gx=Math.max(.4*bh,1.5);
+  let G=sp(A,'y0','y1',Math.max(.5*h,.5*bh));if(G.length>1)return G.forEach(cut);
+  G=sp(A,'x0','x1',gx);if(G.length>1)return G.forEach(cut);
+  const ws=A.map(l=>l.x1-l.x0).sort((a,b)=>a-b),mw=ws[ws.length>>1],isW=l=>l.x1-l.x0>1.45*mw,nar=A.filter(l=>!isW(l));
+  if(nar.length>1&&nar.length<A.length&&sp(nar,'x0','x1',gx).length>1){const out=[];let b=[],w=null;
+   for(const l of [...A].sort((p,q)=>p.y-q.y)){const x=isW(l);if(w!==null&&x!==w){out.push(b);b=[]}b.push(l);w=x}out.push(b);if(out.length>1)return out.forEach(cut)}
+  G=sp(A,'x0','x1',Math.max(.2*bh,1));if(G.length>1)return G.forEach(cut);leaf(A)};
+ cut(lines);
+ let buf='',map=[],B=[];
+ blocks.forEach((A,bi)=>{if(bi>0){const lt=buf.trimEnd();buf+=(lt&&!/[.!?:"”’)\]]$/.test(lt)&&/^[a-z]/.test(A[0].t))?' ':'\n'}
+  B.push({x0:Math.min(...A.map(l=>l.x0)),x1:Math.max(...A.map(l=>l.x1)),fs:md(A)});
+  A.forEach((l,li)=>{if(li>0){if(/[a-z]-$/.test(buf)&&/^[a-z]/.test(l.t))buf=buf.slice(0,-1);else buf+=' '}const a=buf.length;buf+=l.t;map.push({a,b:buf.length,l,bi})})});
+ const U=[],ab=/(?:^|\s)(?:Mr|Mrs|Ms|Dr|No|Nos|Rs|St|Sec|Jr|Sr|vs|Co|Ltd|Pvt|Cr|Lt|Gen|Sh|Smt|Prof|Inc|Corp|Govt|Hon|Sen|Rep|Mt|[A-Z])\.$/;
+ const add=(a,b)=>{const t=buf.slice(a,b).trim();if(!/[A-Za-z0-9]/.test(t))return;const r=[];let f=null;
+  for(const e of map){if(e.b<=a||e.a>=b)continue;const w=e.l.x1-e.l.x0,n=e.b-e.a,a0=Math.max(a,e.a),b0=Math.min(b,e.b);
+   r.push({x0:e.l.x0+w*(a0-e.a)/n,x1:e.l.x0+w*(b0-e.a)/n,y0:e.l.y0,y1:e.l.y1});f=f||e}
+  if(!r.length)return;const K=B[f.bi];U.push({t,r,b:f.bi,x0:K.x0,x1:K.x1,fs:K.fs})};
+ for(const m of buf.matchAll(/[^\n]+/g)){const p=m[0],o=m.index,re=/[.!?]["”’)]*\s+(?=[A-Z“"‘(0-9])/g,cuts=[];let r,s=0;
+  while(r=re.exec(p))if(!ab.test(p.slice(0,r.index+1)))cuts.push(r.index+r[0].length);cuts.push(p.length);
+  for(const e of cuts){let a=s;while(e-a>240){let k=p.lastIndexOf(' ',a+230);if(k<=a)k=a+230;add(o+a,o+k);a=k}add(o+a,o+e);s=e}}
+ P.u=U}
+
+/* ---------- reading engine ---------- */
+const clean=t=>t.normalize('NFKC').replace(/\u00ad/g,'').replace(/[`₹]\s?(?=\d)/g,'rupees ').replace(/[`■▪●►▶»«|]+/g,' ').replace(/&/g,' and ').replace(/\s+/g,' ');
+function show(P,U){pgs.forEach(p=>p.ov.innerHTML='');U.r.forEach(r=>{const d=document.createElement('div');d.className='hl';
+ d.style.cssText=`left:${r.x0-1}px;top:${r.y0}px;width:${r.x1-r.x0+2}px;height:${r.y1-r.y0}px`;P.ov.append(d)})}
+function follow(P,U){if(st.free)return;const s=Math.max(1,Math.min(W*.94/Math.max(U.x1-U.x0,30),cfg.z/U.fs,9));
+ setCam(W/2-(U.x0+U.x1)/2*s,H*.2-(P.top+U.r[0].y0)*s,s,true)}
+async function speak(){const g=++st.g,P=pgs[st.p];await parse(P);if(g!==st.g)return;const U=P.u[st.u];if(!U)return next();
+ show(P,U);follow(P,U);ui();parse(pgs[st.p+1]).catch(()=>{});if(!st.play)return;speechSynthesis.cancel();
+ setTimeout(()=>{if(g!==st.g)return;const u=new SpeechSynthesisUtterance(clean(U.t)),v=voices.find(v=>v.name===cfg.v);
+  if(v){u.voice=v;u.lang=v.lang}u.rate=cfg.r;const nx=()=>{if(g===st.g&&st.play)next()};u.onend=nx;
+  u.onerror=e=>{if(e.error!=='interrupted'&&e.error!=='canceled')nx()};window._u=u;speechSynthesis.speak(u)},60)}
+async function next(){const P=pgs[st.p];if(st.u+1<P.u.length)st.u++;
+ else{let p=st.p+1;while(p<pgs.length){await parse(pgs[p]);if(pgs[p].u.length)break;p++}
+  if(p>=pgs.length){st.play=false;st.g++;ui();rel();return}st.p=p;st.u=0}speak()}
+async function jump(d){await parse(pgs[st.p]);let u=pgs[st.p].u,i=st.u,b=u[i]&&u[i].b;if(!u.length)return;
+ if(d>0){while(i<u.length&&u[i].b===b)i++;if(i>=u.length){let p=st.p+1;while(p<pgs.length){await parse(pgs[p]);if(pgs[p].u.length)break;p++}if(p>=pgs.length)return;st.p=p;i=0}}
+ else{while(i>0&&u[i-1].b===b)i--;if(i===st.u){if(i>0){b=u[i-1].b;i--;while(i>0&&u[i-1].b===b)i--}
+  else{let p=st.p-1;while(p>=0){await parse(pgs[p]);if(pgs[p].u.length)break;p--}if(p<0)return;st.p=p;u=pgs[p].u;i=u.length-1;b=u[i].b;while(i>0&&u[i-1].b===b)i--}}}
+ st.u=i;st.play=true;wake();speak()}
+async function tap(cx,cy){const wx=(cx-cam.x)/cam.s,wy=(cy-cam.y)/cam.s,P=pgs.find(p=>wy>=p.top&&wy<p.top+p.h+8)||pgs[0];
+ msg('Reading layout…');try{await parse(P)}catch(e){}msg('');
+ if(!P.u||!P.u.length){msg('No selectable text on this page');setTimeout(()=>msg(''),1800);return}
+ const x=wx,y=wy-P.top;let best=0,bd=1e9;
+ P.u.forEach((U,i)=>U.r.forEach(r=>{const d=Math.hypot(Math.max(r.x0-x,0,x-r.x1),Math.max(r.y0-y,0,y-r.y1));if(d<bd){bd=d;best=i}}));
+ st.p=P.i;st.u=best;st.free=false;st.play=true;wake();speak()}
+
+/* ---------- controls ---------- */
+const SP=[.8,1,1.2,1.5,1.8,2.2];
+function ui(){const o=$('#ov');o.textContent=st.free?'◎':'⤢';o.classList.toggle('jump',st.free);o.setAttribute('aria-label',st.free?'Jump to text being read':'Zoom out');$('#pp').textContent=st.play?'⏸':'▶';$('#sp').textContent=cfg.r.toFixed(1)+'×';$('#rt').value=cfg.r;$('#sz').value=cfg.z;awake()}
+$('#pp').onclick=()=>{if(st.play){st.play=false;st.g++;speechSynthesis.cancel();rel();ui()}else{if(!pgs.length)return;st.play=true;wake();speak()}};
+$('#pv').onclick=()=>jump(-1);$('#nx').onclick=()=>jump(1);
+const setR=r=>{cfg.r=r;L.r=r;ui();if(st.play)speak()};
+$('#sp').onclick=()=>setR(SP[(SP.indexOf(cfg.r)+1)%SP.length]);
+$('#rt').onchange=e=>setR(+e.target.value);
+$('#sz').onchange=e=>{cfg.z=+e.target.value;L.z=cfg.z;const P=pgs[st.p],U=P&&P.u&&P.u[st.u];if(U)follow(P,U)};
+$('#vs').onchange=e=>{cfg.v=e.target.value;L.v=cfg.v;if(st.play)speak()};
+$('#ov').onclick=async()=>{const P=pgs[st.p]||pgs[0];
+ if(st.free){st.free=false;try{await parse(P)}catch(e){}const U=P.u&&P.u[st.u];if(U)follow(P,U);ui()}
+ else{st.free=true;setCam(0,-P.top,1,true);ui();msg('Tap ◎ to jump back to the text being read');setTimeout(()=>msg(''),2800)}};
+$('#st').onclick=()=>{const s=$('#sheet');s.style.display=s.style.display=='flex'?'none':'flex'};
+$('#cl').onclick=()=>$('#sheet').style.display='none';
+$('#op').onclick=()=>{$('#sheet').style.display='none';st.play=false;st.g++;speechSynthesis.cancel();$('#stage').style.display='none';$('#bar').style.display='none';$('#home').style.display='flex'};
+$('#fs').onclick=()=>{const d=document.documentElement;(document.fullscreenElement?document.exitFullscreen():d.requestFullscreen()).catch(()=>{})};
+function lv(){voices=speechSynthesis.getVoices().filter(v=>/^en/i.test(v.lang));
+ const rank=v=>(/natural|neural|enhanced|premium|google/i.test(v.name)?0:2)+(/IN/.test(v.lang)?0:1);
+ voices.sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name));
+ if(!voices.some(v=>v.name===cfg.v)&&voices[0])cfg.v=voices[0].name;
+ $('#vs').innerHTML=voices.map(v=>`<option value="${v.name}"${v.name===cfg.v?' selected':''}>${v.name} (${v.lang})</option>`).join('')}
+speechSynthesis.onvoiceschanged=lv;lv();setTimeout(lv,800);
+let rz;addEventListener('resize',()=>{H=innerHeight;clearTimeout(rz);rz=setTimeout(()=>{if(pdf&&pgs.length&&$('#stage').style.display=='block'&&Math.abs(innerWidth-W)>30){const p=st.p,u=st.u;build().then(()=>{st.p=p;st.u=u})}},500)});
+</script></body></html>
