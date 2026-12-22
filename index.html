@@ -123,36 +123,48 @@ S.onpointerup=S.onpointercancel=e=>{ptr.delete(e.pointerId);if(raf){cancelAnimat
 /* ---------- layout analysis: columns, stories, reading order ---------- */
 async function parse(P){if(!P||P.u)return;const pg=await pdf.getPage(P.i+1),vp=pg.getViewport({scale:W/(pg.view[2]-pg.view[0])}),tc=await pg.getTextContent();let it=[];
  for(const t of tc.items){if(!t.str||!t.str.trim())continue;const m=pdfjsLib.Util.transform(vp.transform,t.transform),h=Math.hypot(m[2],m[3]);
-  if(h<1||Math.abs(m[1])>h*.3)continue;it.push({s:t.str,x:m[4],y:m[5],h,w:t.width*vp.scale})}
+  if(h<1||Math.abs(m[1])>h*.3)continue;it.push({s:t.str,x:m[4],y:m[5],h,w:t.width*vp.scale,f:t.fontName})}
   const wl=it.map(t=>[t.h,t.s.length]).sort((a,b)=>a[0]-b[0]),tot=wl.reduce((a,b)=>a+b[1],0);let bh=4,ac=0;for(const[h,n]of wl){ac+=n;if(ac>=tot/2){bh=h;break}}
   it.sort((a,b)=>a.y-b.y||a.x-b.x);const rows=[];
  for(const t of it){const R=rows[rows.length-1];if(R&&Math.abs(t.y-R.y)<.3*Math.max(t.h,R.h))R.p.push(t);else rows.push({y:t.y,h:t.h,p:[t]})}
  let lines=[];
  for(const R of rows){R.p.sort((a,b)=>a.x-b.x);let c=null;
   for(const t of R.p){const hh=Math.max(t.h,c?c.h:0),g=c?t.x-c.x1:0;
-   if(c&&g<Math.min(.45*hh,.6*bh)&&g>-.5*hh){const sp=g>.12*c.h&&!/\s$/.test(c.t)&&!/^\s/.test(t.s);c.t+=(sp?' ':'')+t.s;c.x1=Math.max(c.x1,t.x+t.w);c.h=Math.max(c.h,t.h);c.y0=Math.min(c.y0,t.y-t.h*.85);c.y1=Math.max(c.y1,t.y+t.h*.25)}
-   else{c={t:t.s,x0:t.x,x1:t.x+t.w,h:t.h,y:t.y,y0:t.y-t.h*.85,y1:t.y+t.h*.25};lines.push(c)}}}
+   if(c&&g<Math.min(.45*hh,.6*bh)&&g>-.5*hh){const sp=g>.05*c.h&&!/\s$/.test(c.t)&&!/^\s/.test(t.s);c.t+=(sp?' ':'')+t.s;if(t.s.length>c.fl){c.f=t.f;c.fl=t.s.length}c.x1=Math.max(c.x1,t.x+t.w);c.h=Math.max(c.h,t.h);c.y0=Math.min(c.y0,t.y-t.h*.85);c.y1=Math.max(c.y1,t.y+t.h*.25)}
+   else{c={t:t.s,f:t.f,fl:t.s.length,x0:t.x,x1:t.x+t.w,h:t.h,y:t.y,y0:t.y-t.h*.85,y1:t.y+t.h*.25};lines.push(c)}}}
  const seen=new Set();lines=lines.filter(l=>{l.t=l.t.trim();const k=l.t+'|'+Math.round(l.x0)+'|'+Math.round(l.y);if(seen.has(k))return false;seen.add(k);
   return /[A-Za-z0-9]/.test(l.t)&&!/^(.)\1{5,}$/.test(l.t)&&l.x1>l.x0&&l.x0<W+5&&l.x1>-5&&l.y>-5&&l.y<P.h+5});
- const blocks=[],md=a=>a.map(l=>l.h).sort((p,q)=>p-q)[a.length>>1];
+ const md=a=>a.map(l=>l.h).sort((p,q)=>p-q)[a.length>>1];
  const sp=(A,a,b,t)=>{A=[...A].sort((p,q)=>p[a]-q[a]);const G=[[A[0]]];let m=A[0][b];for(let i=1;i<A.length;i++){if(A[i][a]-m>=t)G.push([]);G[G.length-1].push(A[i]);m=Math.max(m,A[i][b])}return G};
- const leaf=A=>{A.sort((p,q)=>Math.abs(p.y-q.y)<.4*Math.min(p.h,q.h)?p.x0-q.x0:p.y-q.y);const R=[];
-  for(const l of A){const p=R[R.length-1];if(p&&Math.abs(l.y-p.y)<.4*Math.min(l.h,p.h)&&l.x0-p.x1<3*bh){p.t+=' '+l.t;p.x1=Math.max(p.x1,l.x1);p.y0=Math.min(p.y0,l.y0);p.y1=Math.max(p.y1,l.y1);p.h=Math.max(p.h,l.h)}else R.push({...l})}
-  let b=[R[0]];for(let i=1;i<R.length;i++){const p=R[i-1],q=R[i];if(Math.max(p.h,q.h)/Math.min(p.h,q.h)>1.4){blocks.push(b);b=[]}b.push(q)}blocks.push(b)};
- const cut=A=>{if(!A.length)return;if(A.length<2){blocks.push(A);return}const h=md(A),gx=Math.max(.4*bh,1.5);
+ /* 1: chain vertically-adjacent, horizontally-overlapping, same-size lines into single-column blocks */
+ lines.sort((a,b)=>a.y-b.y||a.x0-b.x0);const par=lines.map((_,i)=>i),fd=i=>{while(par[i]!==i)i=par[i]=par[par[i]];return i},mH=lines.reduce((m,l)=>Math.max(m,l.h),1);
+ for(let i=0;i<lines.length;i++){const b=lines[i];for(let j=i-1;j>=0;j--){const a=lines[j];if(b.y-a.y>3*mH)break;const hm=Math.min(a.h,b.h);
+  if(b.y-a.y<.5*hm||Math.max(a.h,b.h)>1.25*hm||b.y0-a.y1>.9*hm||a.f!==b.f)continue;
+  const ov=Math.min(a.x1,b.x1)-Math.max(a.x0,b.x0);if(ov>0&&ov>=.5*Math.min(a.x1-a.x0,b.x1-b.x0))par[fd(j)]=fd(i)}}
+ const grp={};lines.forEach((l,i)=>(grp[fd(i)]=grp[fd(i)]||[]).push(l));
+ const BO=Object.values(grp).map(A=>{A.sort((p,q)=>p.y-q.y||p.x0-q.x0);const out=[];let r=[];
+  for(const l of A){if(r.length&&Math.abs(l.y-r[0].y)>=.4*Math.min(l.h,r[0].h)){out.push(r);r=[]}r.push(l)}if(r.length)out.push(r);
+  const R=out.map(r=>{r.sort((p,q)=>p.x0-q.x0);const m={...r[0]};for(const l of r.slice(1)){m.t+=' '+l.t;m.x1=Math.max(m.x1,l.x1);m.y0=Math.min(m.y0,l.y0);m.y1=Math.max(m.y1,l.y1);m.h=Math.max(m.h,l.h)}return m});
+  return{L:R,x0:Math.min(...R.map(l=>l.x0)),x1:Math.max(...R.map(l=>l.x1)),y0:Math.min(...R.map(l=>l.y0)),y1:Math.max(...R.map(l=>l.y1)),y:R[0].y,h:md(R)}});
+ /* 2: put the blocks in reading order (guillotine cuts on whole blocks, not lines) */
+ const ordered=[];
+ const leaf=A=>{A.sort((p,q)=>{const o=Math.min(p.y1,q.y1)-Math.max(p.y0,q.y0);return o>.3*Math.min(p.y1-p.y0,q.y1-q.y0)?p.x0-q.x0:p.y0-q.y0});ordered.push(...A)};
+ const cut=A=>{if(!A.length)return;if(A.length<2){ordered.push(A[0]);return}const h=md(A),gx=Math.max(.4*bh,1.5);
   let G=sp(A,'y0','y1',Math.max(.5*h,.5*bh));if(G.length>1)return G.forEach(cut);
   G=sp(A,'x0','x1',gx);if(G.length>1)return G.forEach(cut);
   const ws=A.map(l=>l.x1-l.x0).sort((a,b)=>a-b),mw=ws[ws.length>>1],isW=l=>l.x1-l.x0>1.45*mw,nar=A.filter(l=>!isW(l));
   if(nar.length>1&&nar.length<A.length&&sp(nar,'x0','x1',gx).length>1){const out=[];let b=[],w=null;
    for(const l of [...A].sort((p,q)=>p.y-q.y)){const x=isW(l);if(w!==null&&x!==w){out.push(b);b=[]}b.push(l);w=x}out.push(b);if(out.length>1)return out.forEach(cut)}
   G=sp(A,'x0','x1',Math.max(.2*bh,1));if(G.length>1)return G.forEach(cut);leaf(A)};
- cut(lines);
+ cut(BO);const blocks=ordered.map(b=>b.L);
  let buf='',map=[],B=[];
  blocks.forEach((A,bi)=>{if(bi>0){const lt=buf.trimEnd();buf+=(lt&&!/[.!?:"”’)\]]$/.test(lt)&&/^[a-z]/.test(A[0].t))?' ':'\n'}
   B.push({x0:Math.min(...A.map(l=>l.x0)),x1:Math.max(...A.map(l=>l.x1)),fs:md(A)});
   A.forEach((l,li)=>{if(li>0){if(/[a-z]-$/.test(buf)&&/^[a-z]/.test(l.t))buf=buf.slice(0,-1);else buf+=' '}const a=buf.length;buf+=l.t;map.push({a,b:buf.length,l,bi})})});
  const U=[],ab=/(?:^|\s)(?:Mr|Mrs|Ms|Dr|No|Nos|Rs|St|Sec|Jr|Sr|vs|Co|Ltd|Pvt|Cr|Lt|Gen|Sh|Smt|Prof|Inc|Corp|Govt|Hon|Sen|Rep|Mt|[A-Z])\.$/;
- const add=(a,b)=>{const t=buf.slice(a,b).trim();if(!/[A-Za-z0-9]/.test(t))return;const r=[];let f=null;
+ const add=(a,b)=>{const t=buf.slice(a,b).trim();if(!/[A-Za-z0-9]/.test(t))return;
+  {const w=t.split(' '),Lt=(t.match(/\p{L}/gu)||[]).length,At=(t.match(/[A-Za-z]/g)||[]).length;
+   if(w.length>3&&w.filter(x=>x.length>2&&/[;\[\]{}~^`|<>@]/.test(x)).length>.2*w.length)return;if(Lt>3&&At<.4*Lt)return}const r=[];let f=null;
   for(const e of map){if(e.b<=a||e.a>=b)continue;const w=e.l.x1-e.l.x0,n=e.b-e.a,a0=Math.max(a,e.a),b0=Math.min(b,e.b);
    r.push({x0:e.l.x0+w*(a0-e.a)/n,x1:e.l.x0+w*(b0-e.a)/n,y0:e.l.y0,y1:e.l.y1});f=f||e}
   if(!r.length)return;const K=B[f.bi];U.push({t,r,b:f.bi,x0:K.x0,x1:K.x1,fs:K.fs})};
