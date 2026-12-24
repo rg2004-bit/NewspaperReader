@@ -9,6 +9,11 @@
 #home{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:28px;text-align:center}
 #home p{color:#aaa;max-width:320px;line-height:1.5}
 .btn{background:#ffd54a;color:#111;border:0;border-radius:28px;padding:16px 30px;font-size:18px;font-weight:600}
+.btn.alt{background:#333;color:#fff}.btn:disabled{opacity:.5}
+#dp{display:none;flex-direction:column;gap:12px;width:100%;max-width:340px;text-align:left}
+#dp label{font-size:13px;color:#aaa;display:flex;flex-direction:column;gap:5px}
+#dp input{font-size:16px;padding:11px;border-radius:10px;border:1px solid #444;background:#1d1d1d;color:#eee;width:100%}
+#dp .btn{align-self:center}#ds{font-size:14px;color:#ffd54a;text-align:center;min-height:20px}
 #stage{position:fixed;inset:0;touch-action:none;overflow:hidden;display:none}
 #w{position:absolute;left:0;top:0;transform-origin:0 0}
 .pg{position:absolute;left:0;background:#ddd}
@@ -29,6 +34,11 @@ select,input[type=range]{width:100%;font-size:16px}
 <div id="home"><h1>Newspaper Reader</h1>
 <p>Open a newspaper PDF. Tap any story to zoom in and hear it read aloud, with the sentence highlighted. Pinch to zoom, drag to move.</p>
 <label class="btn">Open a PDF<input type="file" id="f" accept="application/pdf" hidden></label>
+<button class="btn alt" id="bd">Open by date</button>
+<div id="dp"><label>Web page with the daily list<input id="su" type="url" placeholder="https://…" autocapitalize="off" spellcheck="false"></label>
+<label>Date<input id="sd" type="date"></label>
+<label>Edition or label (optional)<input id="sk" placeholder="e.g. All City" autocapitalize="off"></label>
+<button class="btn" id="go">Fetch &amp; open</button><div id="ds"></div></div>
 <p style="font-size:13px">Your file stays on your phone. Nothing is uploaded.</p></div>
 <div id="stage"><div id="w"></div></div>
 <div id="msg"></div>
@@ -51,8 +61,31 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&st.play)w
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 
 /* ---------- open + page setup ---------- */
+async function openData(buf){pdf=await pdfjsLib.getDocument({data:buf}).promise;await build()}
+/* ---------- open by date (uses the helper in netlify/functions/paper.mjs) ---------- */
+const API='/.netlify/functions/paper',CH=3145728,fmt=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+$('#su').value=L.su||'';$('#sk').value=L.sk||'';$('#sd').value=fmt(new Date());
+$('#bd').onclick=()=>{const d=$('#dp');d.style.display=d.style.display=='flex'?'none':'flex'};
+async function jget(u){const r=await fetch(u),t=await r.text();let j;try{j=JSON.parse(t)}catch(e){throw new Error(r.status==404?'The helper is not installed on this site yet.':'Unexpected reply from the helper.')}
+ if(!r.ok||j.error)throw new Error(j.error||'Helper error');return j}
+async function chunk(f,s,e){for(let k=0;;k++){try{const r=await fetch(API+'?mode=chunk&'+f+'&s='+s+'&e='+e);
+ if(!r.ok){let m='Download failed';try{m=(await r.json()).error||m}catch(x){}const er=new Error(m);er.final=1;throw er}
+ return{b:new Uint8Array(await r.arrayBuffer()),t:+r.headers.get('x-total-size')}}catch(x){if(x.final||k>=2)throw x;await new Promise(r=>setTimeout(r,800))}}}
+$('#go').onclick=async()=>{const su=$('#su').value.trim(),sd=$('#sd').value,sk=$('#sk').value.trim(),ds=$('#ds'),go=$('#go');
+ if(!/^https?:\/\//i.test(su)||!sd){ds.textContent='Enter the web page address and pick a date.';return}
+ L.su=su;L.sk=sk;go.disabled=true;
+ try{ds.textContent='Finding that day’s link…';
+  const j=await jget(API+'?mode=find&src='+encodeURIComponent(su)+'&date='+sd+'&kw='+encodeURIComponent(sk));
+  const f=j.kind=='drive'?'kind=drive&id='+encodeURIComponent(j.id):'kind=pdf&url='+encodeURIComponent(j.url)+'&src='+encodeURIComponent(su);
+  ds.textContent='Downloading…';const first=await chunk(f,0,CH-1),tot=first.t;if(!tot)throw new Error('Could not read the file size.');
+  const o=new Uint8Array(tot);o.set(first.b,0);let got=first.b.length,pos=got;const prog=()=>ds.textContent='Downloading… '+Math.round(got/tot*100)+'%';prog();
+  const next=async()=>{while(pos<tot){const s=pos;pos+=CH;const c=await chunk(f,s,Math.min(s+CH,tot)-1);o.set(c.b,s);got+=c.b.length;prog()}};
+  await Promise.all([next(),next(),next()]);
+  if(String.fromCharCode(o[0],o[1],o[2],o[3])!=='%PDF')throw new Error('The downloaded file is not a PDF.');
+  ds.textContent='Opening…';await openData(o);ds.textContent=''}
+ catch(x){ds.textContent=x.message||'Something went wrong.'}finally{go.disabled=false}};
 $('#f').onchange=async e=>{const f=e.target.files[0];if(!f)return;msg('Opening…');
- try{pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;await build();msg('')}catch(x){msg('Could not open this PDF');setTimeout(()=>msg(''),2500)}};
+ try{await openData(await f.arrayBuffer());msg('')}catch(x){msg('Could not open this PDF');setTimeout(()=>msg(''),2500)}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const dist=P=>{const t=cam.y+P.top*cam.s,b=t+P.h*cam.s;return t>H?t-H:b<0?-b:0};
 async function build(){
