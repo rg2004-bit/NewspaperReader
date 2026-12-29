@@ -37,8 +37,9 @@ select,input[type=range]{width:100%;font-size:16px}
 <button class="btn alt" id="bd">Open by date</button>
 <div id="dp"><label>Web page with the daily list<input id="su" type="url" placeholder="https://…" autocapitalize="off" spellcheck="false"></label>
 <label>Date<input id="sd" type="date"></label>
-<label>Edition or label (optional)<input id="sk" placeholder="e.g. All City" autocapitalize="off"></label>
-<button class="btn" id="go">Fetch &amp; open</button><div id="ds"></div></div>
+<label>Edition or label (optional)<input id="sk" placeholder="Usually leave empty" autocapitalize="off"></label>
+<button class="btn" id="go">Fetch &amp; open</button><div id="ds"></div>
+<button class="btn alt" id="cc" style="padding:10px 18px;font-size:14px;align-self:center">Delete saved copies</button></div>
 <p style="font-size:13px">Your file stays on your phone. Nothing is uploaded.</p></div>
 <div id="stage"><div id="w"></div></div>
 <div id="msg"></div>
@@ -66,6 +67,13 @@ async function openData(buf){pdf=await pdfjsLib.getDocument({data:buf}).promise;
 const API='/.netlify/functions/paper',CH=3145728,fmt=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 $('#su').value=L.su||'';$('#sk').value=L.sk||'';$('#sd').value=fmt(new Date());
 $('#bd').onclick=()=>{const d=$('#dp');d.style.display=d.style.display=='flex'?'none':'flex'};
+/* same-day cache: kept in the browser's private storage (not in Downloads or Files), wiped automatically once the date changes */
+const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('paperCache',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function idbDo(mode,fn){const db=await idb();return new Promise((ok,no)=>{const t=db.transaction('p',mode),rq=fn(t.objectStore('p'));t.oncomplete=()=>{db.close();ok(rq&&rq.result)};t.onerror=t.onabort=()=>{db.close();no(t.error)}})}
+async function cacheGet(k){try{const v=await idbDo('readonly',s=>s.get(k));return v&&v.day===fmt(new Date())?v.data:null}catch(e){return null}}
+async function cachePut(k,data){try{await cachePurge(false);await idbDo('readwrite',s=>s.put({day:fmt(new Date()),data},k))}catch(e){}}
+async function cachePurge(all){try{await idbDo('readwrite',s=>{const c=s.openCursor();c.onsuccess=()=>{const u=c.result;if(u){if(all||u.value.day!==fmt(new Date()))u.delete();u.continue()}};return c})}catch(e){}}
+$('#cc').onclick=async()=>{await cachePurge(true);$('#ds').textContent='Saved copies deleted.'};cachePurge(false);
 async function jget(u){const r=await fetch(u),t=await r.text();let j;try{j=JSON.parse(t)}catch(e){throw new Error(r.status==404?'The helper is not installed on this site yet.':'Unexpected reply from the helper.')}
  if(!r.ok||j.error)throw new Error(j.error||'Helper error');return j}
 async function chunk(f,s,e){for(let k=0;;k++){try{const r=await fetch(API+'?mode=chunk&'+f+'&s='+s+'&e='+e);
@@ -73,8 +81,9 @@ async function chunk(f,s,e){for(let k=0;;k++){try{const r=await fetch(API+'?mode
  return{b:new Uint8Array(await r.arrayBuffer()),t:+r.headers.get('x-total-size')}}catch(x){if(x.final||k>=2)throw x;await new Promise(r=>setTimeout(r,800))}}}
 $('#go').onclick=async()=>{const su=$('#su').value.trim(),sd=$('#sd').value,sk=$('#sk').value.trim(),ds=$('#ds'),go=$('#go');
  if(!/^https?:\/\//i.test(su)||!sd){ds.textContent='Enter the web page address and pick a date.';return}
- L.su=su;L.sk=sk;go.disabled=true;
- try{ds.textContent='Finding that day’s link…';
+ L.su=su;L.sk=sk;go.disabled=true;const key=su+'|'+sd+'|'+sk.toLowerCase();
+ try{const hit=await cacheGet(key);if(hit){ds.textContent='Opening your copy from earlier today…';await openData(await hit.arrayBuffer());ds.textContent='';return}
+  ds.textContent='Finding that day’s link…';
   const j=await jget(API+'?mode=find&src='+encodeURIComponent(su)+'&date='+sd+'&kw='+encodeURIComponent(sk));
   const f=j.kind=='drive'?'kind=drive&id='+encodeURIComponent(j.id):'kind=pdf&url='+encodeURIComponent(j.url)+'&src='+encodeURIComponent(su);
   ds.textContent='Downloading…';const first=await chunk(f,0,CH-1),tot=first.t;if(!tot)throw new Error('Could not read the file size.');
@@ -82,7 +91,7 @@ $('#go').onclick=async()=>{const su=$('#su').value.trim(),sd=$('#sd').value,sk=$
   const next=async()=>{while(pos<tot){const s=pos;pos+=CH;const c=await chunk(f,s,Math.min(s+CH,tot)-1);o.set(c.b,s);got+=c.b.length;prog()}};
   await Promise.all([next(),next(),next()]);
   if(String.fromCharCode(o[0],o[1],o[2],o[3])!=='%PDF')throw new Error('The downloaded file is not a PDF.');
-  ds.textContent='Opening…';await openData(o);ds.textContent=''}
+  ds.textContent='Opening…';await cachePut(key,new Blob([o],{type:'application/pdf'}));await openData(o);ds.textContent=''}
  catch(x){ds.textContent=x.message||'Something went wrong.'}finally{go.disabled=false}};
 $('#f').onchange=async e=>{const f=e.target.files[0];if(!f)return;msg('Opening…');
  try{await openData(await f.arrayBuffer());msg('')}catch(x){msg('Could not open this PDF');setTimeout(()=>msg(''),2500)}};
