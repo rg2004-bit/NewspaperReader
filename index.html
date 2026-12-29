@@ -64,8 +64,8 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(
 /* ---------- open + page setup ---------- */
 async function openData(buf){pdf=await pdfjsLib.getDocument({data:buf}).promise;await build()}
 /* ---------- open by date (uses the helper in netlify/functions/paper.mjs) ---------- */
-const API='/.netlify/functions/paper',CH=3145728,fmt=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
-$('#su').value=L.su||'';$('#sk').value=L.sk||'';$('#sd').value=fmt(new Date());
+const DEF_URL='https://dailyepaper.in/economic-times-newspaper-today-2026/',API='/.netlify/functions/paper',CH=3145728,fmt=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+$('#su').value=L.su||DEF_URL;$('#sk').value=L.sk||'';$('#sd').value=fmt(new Date());
 $('#bd').onclick=()=>{const d=$('#dp');d.style.display=d.style.display=='flex'?'none':'flex'};
 /* same-day cache: kept in the browser's private storage (not in Downloads or Files), wiped automatically once the date changes */
 const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('paperCache',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});

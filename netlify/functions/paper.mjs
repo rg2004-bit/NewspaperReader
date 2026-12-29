@@ -19,7 +19,8 @@ function textify(h){const T=[],M=[];let tag=false;for(let i=0;i<h.length;i++){co
 function anchors(h){const r=[],re=/<a\s[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a\s*>/gi;let m;
  while(m=re.exec(h)){const href=(m[1]??m[2]??m[3]??'').replace(/&amp;/g,'&').trim();if(!href||/^(#|javascript:|mailto:|tel:)/i.test(href))continue;
   r.push({href,text:m[4].replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim()})}return r}
-function pick(list,kw){if(kw){const k=kw.toLowerCase();return list.find(a=>(a.text+' '+a.href).toLowerCase().includes(k))}
+function pick(list,kw){const isF=a=>/\.pdf([?#]|$)/i.test(a.href)||/(drive|docs)\.google\.com|googleusercontent/i.test(a.href);
+ if(kw){const k=kw.toLowerCase(),m=list.filter(a=>(a.text+' '+a.href).toLowerCase().includes(k));if(!m.length)return;const g=m.find(isF);if(g)return g}
  return list.find(a=>/download|pdf|drive/i.test(a.text+a.href))||list[0]}
 async function resolve(href,base,depth=0){const u=new URL(href,base).href,id=driveId(u);if(id)return{kind:'drive',id};
  if(/\.pdf([?#]|$)/i.test(u)&&okUrl(u))return{kind:'pdf',url:u};
@@ -44,7 +45,8 @@ async function find(q){const src=q.get('src'),kw=(q.get('kw')||'').trim(),dm=/^(
   const s=Math.max(html.lastIndexOf('<a ',ha),html.lastIndexOf('<a\n',ha)),e=s>=0?html.indexOf('</a',s):-1;
   if(s>=0&&e>hb&&html.lastIndexOf('</a',ha)<s)list=anchors(html.slice(s,html.indexOf('>',e)+1));
   any.lastIndex=h.b;const nx=any.exec(t);let lim=hb+1500;if(nx)lim=Math.min(lim,M[nx.index]);
-  list=list.concat(anchors(html.slice(hb,lim)));const a=list.length&&pick(list,kw);if(!a)continue;
+  list=list.concat(anchors(html.slice(hb,lim)));const a=list.length&&pick(list,kw);
+  if(!a){if(!list.length&&/holiday/i.test(t.slice(h.b,nx?nx.index:h.b+120)))last=bad('No paper was published that day (holiday).');continue}
   try{return await resolve(a.href,src)}catch(err){last=err}}
  throw last||bad(kw?`Found the date, but no link containing "${kw}" next to it.`:'Found the date, but there is no download link next to it yet.')}
 async function slice(body,s,e){const rd=body.getReader(),parts=[];let pos=0;
